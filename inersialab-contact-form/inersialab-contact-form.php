@@ -45,7 +45,7 @@ function inersialab_contact_shortcode_handler( $atts ) {
     wp_enqueue_script( 'inersialab-contact-script' );
 
     // Detect if current page context is French based on url containing '/fr' (otherwise default to English)
-    $uri = isset( $_SERVER['REQUEST_URI'] ) ? $_SERVER['REQUEST_URI'] : '';
+    $uri = isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '';
     $is_english = ! preg_match( '#(/fr/|/fr$|/fr\?)#', $uri );
 
     // Translation Dictionary — English (default) / French (/fr)
@@ -73,23 +73,7 @@ function inersialab_contact_shortcode_handler( $atts ) {
     );
 
     // List of offered services
-    $services_options = $is_english ? array(
-        'business_strategy'    => 'Business Strategy',
-        'brand_creation'       => 'Brand Creation',
-        'digital_marketing'    => 'Digital Marketing',
-        'business_development' => 'Business Development',
-        'ai_automation'        => 'AI & Automation',
-        'web_software'         => 'Websites & Software',
-        'videography_ugc'      => 'Videography & UGC',
-    ) : array(
-        'business_strategy'    => 'Stratégie business',
-        'brand_creation'       => 'Création de marque',
-        'digital_marketing'    => 'Marketing digital',
-        'business_development' => 'Business Development',
-        'ai_automation'        => 'IA & Automatisation',
-        'web_software'         => 'Sites web & Logiciels',
-        'videography_ugc'      => 'Vidéographie & UGC',
-    );
+    $services_options = inersialab_contact_get_services( $is_english );
 
     // Pass AJAX URL, security nonce, and language strings to our JavaScript file
     wp_localize_script( 'inersialab-contact-script', 'inersialabContactData', array(
@@ -239,6 +223,46 @@ function inersialab_contact_shortcode_handler( $atts ) {
     return ob_get_clean();
 }
 
+/**
+ * Return the plugin's allowed service keys and localized labels.
+ */
+function inersialab_contact_get_services( $is_english = true ) {
+    return $is_english ? array(
+        'business_strategy'    => 'Business Strategy',
+        'brand_creation'       => 'Brand Creation',
+        'digital_marketing'    => 'Digital Marketing',
+        'business_development' => 'Business Development',
+        'ai_automation'        => 'AI & Automation',
+        'web_software'         => 'Websites & Software',
+        'videography_ugc'      => 'Videography & UGC',
+    ) : array(
+        'business_strategy'    => 'Stratégie business',
+        'brand_creation'       => 'Création de marque',
+        'digital_marketing'    => 'Marketing digital',
+        'business_development' => 'Business Development',
+        'ai_automation'        => 'IA & Automatisation',
+        'web_software'         => 'Sites web & Logiciels',
+        'videography_ugc'      => 'Vidéographie & UGC',
+    );
+}
+
+/**
+ * Strip characters commonly abused for email header injection.
+ */
+function inersialab_contact_strip_header_chars( $value ) {
+    return str_replace( array( "\r", "\n", "\0", '<', '>', '"' ), '', (string) $value );
+}
+
+/**
+ * Truncate a UTF-8 string safely using mb_substr when available.
+ */
+function inersialab_contact_cap_length( $value, $max_length ) {
+    if ( function_exists( 'mb_substr' ) ) {
+        return mb_substr( (string) $value, 0, $max_length, 'UTF-8' );
+    }
+    return substr( (string) $value, 0, $max_length );
+}
+
 // Process AJAX submissions
 add_action( 'wp_ajax_inersialab_send_contact', 'inersialab_send_contact_ajax_handler' );
 add_action( 'wp_ajax_nopriv_inersialab_send_contact', 'inersialab_send_contact_ajax_handler' );
@@ -248,19 +272,20 @@ function inersialab_send_contact_ajax_handler() {
     if ( ! wp_doing_ajax() ) {
         exit;
     }
-    if ( $_SERVER['REQUEST_METHOD'] !== 'POST' ) {
+    if ( ! isset( $_SERVER['REQUEST_METHOD'] ) || $_SERVER['REQUEST_METHOD'] !== 'POST' ) {
         exit;
     }
 
     // Fetch language code to dynamically translate responses
     $lang_code = isset( $_POST['lang'] ) ? sanitize_text_field( wp_unslash( $_POST['lang'] ) ) : 'en';
-    $is_english = ( $lang_code === 'en' );
+    $lang_code = inersialab_contact_cap_length( $lang_code, 10 );
+    $is_english = ( $lang_code !== 'fr' );
     $expired_msg = $is_english ? 'Your session has expired. Please reload the page and try again.' : 'Votre session a expiré. Veuillez recharger la page et réessayer.';
 
     // 2. CSRF Referer Verification
     $referer  = wp_get_referer();
     $home_url = home_url();
-    if ( ! $referer || strpos( $referer, trailingslashit( $home_url ) ) !== 0 ) {
+    if ( ! $referer || ( strpos( $referer, trailingslashit( $home_url ) ) !== 0 && $referer !== untrailingslashit( $home_url ) ) ) {
         wp_send_json_error( array( 'message' => $expired_msg ), 403 );
     }
 
@@ -270,34 +295,37 @@ function inersialab_send_contact_ajax_handler() {
         wp_send_json_error( array( 'message' => $expired_msg ), 403 );
     }
 
-    // 4. Honeypot Check (Silently reject by pretending it was successful)
-    if ( ! empty( $_POST['website'] ) ) {
-        $msg = $is_english ? 'Your message has been sent! We will get back to you soon.' : 'Votre message a été envoyé ! Nous vous répondrons bientôt.';
-        wp_send_json_success( array( 'message' => $msg ) );
+    // 4. Honeypot Check (must be strictly empty)
+    $honeypot = isset( $_POST['website'] ) ? (string) wp_unslash( $_POST['website'] ) : '';
+    if ( $honeypot !== '' ) {
+        $msg = $is_english ? 'Your submission could not be processed.' : "Votre demande n'a pas pu être traitée.";
+        wp_send_json_error( array( 'message' => $msg ), 400 );
     }
 
-    // 5. Rate Limiting (transient count per IP)
+    // 5. Bot Speed Trap (reject submissions faster than 1200ms)
+    $elapsed_raw = isset( $_POST['elapsed_ms'] ) ? sanitize_text_field( wp_unslash( $_POST['elapsed_ms'] ) ) : '';
+    if ( ! is_numeric( $elapsed_raw ) || (int) $elapsed_raw < 1200 ) {
+        $msg = $is_english ? 'Please wait a moment before submitting the form.' : "Veuillez patienter un instant avant d'envoyer le formulaire.";
+        wp_send_json_error( array( 'message' => $msg ), 400 );
+    }
+
+    // 6. Per-IP Rate Limiting (5 requests per 10 minutes via WordPress Transients)
     // REMOTE_ADDR only: X-Forwarded-For is client-controlled and would let bots bypass the limit.
-    $ip = isset( $_SERVER['REMOTE_ADDR'] ) ? $_SERVER['REMOTE_ADDR'] : '';
-    $ip = filter_var( $ip, FILTER_VALIDATE_IP );
+    $raw_ip = isset( $_SERVER['REMOTE_ADDR'] ) ? wp_unslash( $_SERVER['REMOTE_ADDR'] ) : '';
+    $ip     = filter_var( $raw_ip, FILTER_VALIDATE_IP );
     if ( ! $ip ) {
         $ip = '0.0.0.0';
     }
 
-    $transient_key = 'inersialab_contact_' . md5( $ip );
-    $submit_count  = get_transient( $transient_key );
-    if ( $submit_count === false ) {
-        $submit_count = 0;
-    }
-    if ( $submit_count >= 10 ) {
-        $limit_msg = $is_english ? 'Too many attempts. Please try again in an hour.' : 'Trop de tentatives. Veuillez réessayer dans une heure.';
+    $rate_key     = 'il_ct_rl_' . md5( $ip );
+    $submit_count = (int) get_transient( $rate_key );
+    if ( $submit_count >= 5 ) {
+        $limit_msg = $is_english ? 'Too many attempts. Please try again in 10 minutes.' : 'Trop de tentatives. Veuillez réessayer dans 10 minutes.';
         wp_send_json_error( array( 'message' => $limit_msg ), 429 );
     }
-    // Count every attempt that reaches validation (previously only successful sends were counted)
-    $submit_count++;
-    set_transient( $transient_key, $submit_count, HOUR_IN_SECONDS );
+    set_transient( $rate_key, $submit_count + 1, 10 * MINUTE_IN_SECONDS );
 
-    // 6. Fetch and sanitize form data
+    // 7. Fetch, unslash, sanitize, and enforce server-side mb_substr caps
     $first_name = isset( $_POST['first_name'] ) ? sanitize_text_field( wp_unslash( $_POST['first_name'] ) ) : '';
     $last_name  = isset( $_POST['last_name'] ) ? sanitize_text_field( wp_unslash( $_POST['last_name'] ) ) : '';
     $email      = isset( $_POST['email'] ) ? sanitize_email( wp_unslash( $_POST['email'] ) ) : '';
@@ -305,18 +333,19 @@ function inersialab_send_contact_ajax_handler() {
     $service    = isset( $_POST['service'] ) ? sanitize_text_field( wp_unslash( $_POST['service'] ) ) : '';
     $message    = isset( $_POST['message'] ) ? sanitize_textarea_field( wp_unslash( $_POST['message'] ) ) : '';
 
+    $first_name = inersialab_contact_cap_length( $first_name, 100 );
+    $last_name  = inersialab_contact_cap_length( $last_name, 100 );
+    $email      = inersialab_contact_cap_length( $email, 254 );
+    $phone      = inersialab_contact_cap_length( $phone, 30 );
+    $service    = inersialab_contact_cap_length( $service, 100 );
+    $message    = inersialab_contact_cap_length( $message, 5000 );
+
     // Phone: strip everything except digits, +, spaces, -, () using preg_replace
     $phone = preg_replace( '/[^0-9+\s\-()]/', '', $phone );
 
-    // 7. Required Fields Enforcement
+    // 8. Required Fields Enforcement
     if ( empty( $first_name ) || empty( $last_name ) || empty( $email ) || empty( $phone ) || empty( $service ) || empty( $message ) ) {
         $msg = $is_english ? 'All fields are required.' : 'Tous les champs sont requis.';
-        wp_send_json_error( array( 'message' => $msg ) );
-    }
-
-    // Length limits (match the maxlength attributes on the form)
-    if ( mb_strlen( $first_name ) > 100 || mb_strlen( $last_name ) > 100 || mb_strlen( $email ) > 254 || mb_strlen( $phone ) > 30 || mb_strlen( $message ) > 5000 ) {
-        $msg = $is_english ? 'One or more fields are too long.' : 'Un ou plusieurs champs sont trop longs.';
         wp_send_json_error( array( 'message' => $msg ) );
     }
 
@@ -336,54 +365,71 @@ function inersialab_send_contact_ajax_handler() {
         wp_send_json_error( array( 'message' => $msg ) );
     }
 
+    // 9. 60-Second Duplicate Email Burst Guard
+    $dup_key = 'il_ct_dup_' . md5( strtolower( $email ) );
+    if ( false !== get_transient( $dup_key ) ) {
+        $dup_msg = $is_english ? 'Your message was already sent recently. Please wait a minute before trying again.' : 'Votre message a déjà été envoyé récemment. Veuillez patienter une minute avant de réessayer.';
+        wp_send_json_error( array( 'message' => $dup_msg ), 429 );
+    }
+
     // Phone check (same rule as the JS: at least 6 digits)
     if ( strlen( preg_replace( '/[^0-9]/', '', $phone ) ) < 6 ) {
         $msg = $is_english ? 'Please enter a valid phone number.' : 'Veuillez entrer un numéro de téléphone valide.';
         wp_send_json_error( array( 'message' => $msg ) );
     }
 
-    // 8. Service Whitelist Validation
-    $services_whitelist = array(
-        'business_strategy'    => 'Business Strategy',
-        'brand_creation'       => 'Brand Creation',
-        'digital_marketing'    => 'Digital Marketing',
-        'business_development' => 'Business Development',
-        'ai_automation'        => 'AI & Automation',
-        'web_software'         => 'Websites & Software',
-        'videography_ugc'      => 'Videography & UGC',
-    );
+    // 10. Service Allowlist Validation (exact allowed service keys or labels)
+    $services_en = inersialab_contact_get_services( true );
+    $services_fr = inersialab_contact_get_services( false );
 
-    if ( ! array_key_exists( $service, $services_whitelist ) ) {
+    if ( array_key_exists( $service, $services_en ) ) {
+        $service_label = $services_en[ $service ];
+    } elseif ( false !== ( $matched_key = array_search( $service, $services_en, true ) ) ) {
+        $service_label = $services_en[ $matched_key ];
+    } elseif ( false !== ( $matched_key = array_search( $service, $services_fr, true ) ) ) {
+        $service_label = $services_en[ $matched_key ];
+    } else {
         $msg = $is_english ? 'The selected service is invalid.' : 'Le service sélectionné est invalide.';
         wp_send_json_error( array( 'message' => $msg ) );
     }
 
-    $service_label = $services_whitelist[ $service ];
+    // 11. Construct Email Parameters securely (header-injection hardened)
+    $to               = 'info@inersialab.com';
+    $subject          = trim( inersialab_contact_strip_header_chars( 'New Contact Message from InersiaLab Website' ) );
+    $safe_sender_name = trim( inersialab_contact_strip_header_chars( $first_name . ' ' . $last_name ) );
+    $safe_reply_email = trim( inersialab_contact_strip_header_chars( $email ) );
 
-    // 9. Construct Email Parameters securely
-    $to      = 'info@inersialab.com';
-    $subject = 'New Contact Message from InersiaLab Website';
+    if ( ! is_email( $safe_reply_email ) ) {
+        $msg = $is_english ? 'Please enter a valid email address.' : "L'adresse email n'est pas valide.";
+        wp_send_json_error( array( 'message' => $msg ) );
+    }
+
     $headers = array( 'Content-Type: text/html; charset=UTF-8' );
-    // Visitor address is used for replies only; From stays the site's default (own domain). Strip CR/LF defensively.
-    $headers[] = 'Reply-To: ' . str_replace( array( "\r", "\n" ), '', $first_name . ' ' . $last_name . ' <' . $email . '>' );
-    
-    // Email HTML Template (all outputs escaped)
+    // Visitor address is used for replies only; From stays the site's default (own domain).
+    if ( $safe_sender_name !== '' ) {
+        $headers[] = 'Reply-To: ' . $safe_sender_name . ' <' . $safe_reply_email . '>';
+    } else {
+        $headers[] = 'Reply-To: ' . $safe_reply_email;
+    }
+
+    // Email HTML Template (all rendered outputs escaped)
     $body  = '<html><body style="font-family: Arial, sans-serif; line-height: 1.6; color: #1a2550;">';
     $body .= '<div style="max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #f0f2f8; border-radius: 8px; background-color: #ffffff;">';
     $body .= '<h2 style="color: #FF6B35; border-bottom: 2px solid #f0f2f8; padding-bottom: 10px; margin-top: 0;">New Contact Form Submission</h2>';
     $body .= '<p><strong>First Name:</strong> ' . esc_html( $first_name ) . '</p>';
     $body .= '<p><strong>Last Name:</strong> ' . esc_html( $last_name ) . '</p>';
-    $body .= '<p><strong>Email Address:</strong> <a href="mailto:' . esc_attr( $email ) . '" style="color: #FF6B35; text-decoration: none;">' . esc_html( $email ) . '</a></p>';
+    $body .= '<p><strong>Email Address:</strong> <a href="mailto:' . esc_attr( $safe_reply_email ) . '" style="color: #FF6B35; text-decoration: none;">' . esc_html( $safe_reply_email ) . '</a></p>';
     $body .= '<p><strong>Phone Number:</strong> ' . esc_html( $phone ) . '</p>';
     $body .= '<p><strong>Service Requested:</strong> ' . esc_html( $service_label ) . '</p>';
     $body .= '<p><strong>Message:</strong></p>';
-    $body .= '<div style="background-color: #f0f2f8; padding: 15px; border-radius: 6px; white-space: pre-wrap; font-style: italic; color: #333333;">' . esc_html( $message ) . '</div>';
+    $body .= '<div style="background-color: #f0f2f8; padding: 15px; border-radius: 6px; white-space: pre-wrap; font-style: italic; color: #333333;">' . nl2br( esc_html( $message ) ) . '</div>';
     $body .= '</div></body></html>';
 
-    // 10. Send using built-in wp_mail()
+    // 12. Send using built-in wp_mail()
     $mail_sent = wp_mail( $to, $subject, $body, $headers );
 
     if ( $mail_sent ) {
+        set_transient( $dup_key, 1, 60 );
         $msg = $is_english ? 'Your message has been sent! We will get back to you soon.' : "Votre message a été envoyé ! Nous vous répondrons bientôt.";
         wp_send_json_success( array( 'message' => $msg ) );
     } else {
@@ -393,13 +439,13 @@ function inersialab_send_contact_ajax_handler() {
 }
 
 // Fresh nonce for pages served from LiteSpeed cache (the nonce printed in cached HTML expires after 12-24h)
-add_action( 'wp_ajax_inersialab_contact_refresh_nonce', 'inersialab_contact_refresh_nonce_ajax_handler' );
-add_action( 'wp_ajax_nopriv_inersialab_contact_refresh_nonce', 'inersialab_contact_refresh_nonce_ajax_handler' );
+add_action( 'wp_ajax_inersialab_contact_get_nonce', 'inersialab_contact_get_nonce_ajax_handler' );
+add_action( 'wp_ajax_nopriv_inersialab_contact_get_nonce', 'inersialab_contact_get_nonce_ajax_handler' );
 
-function inersialab_contact_refresh_nonce_ajax_handler() {
-    nocache_headers();
-    if ( ! isset( $_SERVER['REQUEST_METHOD'] ) || $_SERVER['REQUEST_METHOD'] !== 'POST' ) {
-        wp_send_json_error( null, 405 );
+function inersialab_contact_get_nonce_ajax_handler() {
+    if ( ! wp_doing_ajax() ) {
+        exit;
     }
+    nocache_headers();
     wp_send_json_success( array( 'nonce' => wp_create_nonce( 'inersialab_contact_submit' ) ) );
 }

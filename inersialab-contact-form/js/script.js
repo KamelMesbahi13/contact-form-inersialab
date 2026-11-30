@@ -5,6 +5,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!form) return;
     // JS shows its own inline errors; native browser validation is only the no-JS fallback
     form.noValidate = true;
+    const pageLoadedAt = Date.now();
 
     const firstNameInput = document.getElementById('inersialab-first-name');
     const lastNameInput = document.getElementById('inersialab-last-name');
@@ -184,10 +185,10 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     // Fetch a fresh nonce: the page HTML may come from LiteSpeed cache with an expired one.
-    // Resolves to null on any failure so the nonce already in the form is used (previous behavior).
+    // Resolves to null on any failure so the DOM hidden nonce input is used as fallback.
     const refreshNonce = () => {
         const nonceData = new FormData();
-        nonceData.append('action', 'inersialab_contact_refresh_nonce');
+        nonceData.append('action', 'inersialab_contact_get_nonce');
         return fetch(inersialabContactData.ajax_url, { method: 'POST', body: nonceData, credentials: 'same-origin', cache: 'no-store' })
             .then(r => (r.ok ? r.json() : null))
             .then(d => (d && d.success && d.data && d.data.nonce) ? d.data.nonce : null)
@@ -229,6 +230,7 @@ document.addEventListener('DOMContentLoaded', () => {
         formData.append('phone', phoneInput.value.trim());
         formData.append('service', serviceInput.value.trim());
         formData.append('message', messageInput.value.trim());
+        formData.append('elapsed_ms', String(Math.max(0, Date.now() - pageLoadedAt)));
 
         // 5. Get a fresh nonce, then send POST request to admin-ajax.php
         refreshNonce()
