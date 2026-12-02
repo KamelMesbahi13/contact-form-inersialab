@@ -30,6 +30,31 @@ function inersialab_contact_enqueue_assets() {
     );
 }
 
+// Keep LiteSpeed Cache from delaying, combining, or stripping plugin CSS/JS and inline localization data
+add_filter( 'style_loader_tag', 'inersialab_contact_no_optimize_style_tag', 10, 2 );
+function inersialab_contact_no_optimize_style_tag( $tag, $handle ) {
+    if ( 'inersialab-contact-style' === $handle && false === strpos( $tag, 'data-no-optimize' ) ) {
+        $tag = str_replace( '<link ', '<link data-no-optimize="1" ', $tag );
+    }
+    return $tag;
+}
+
+add_filter( 'script_loader_tag', 'inersialab_contact_no_optimize_script_tag', 10, 2 );
+function inersialab_contact_no_optimize_script_tag( $tag, $handle ) {
+    if ( 'inersialab-contact-script' === $handle && false === strpos( $tag, 'data-no-optimize' ) ) {
+        $tag = str_replace( '<script ', '<script data-no-optimize="1" ', $tag );
+    }
+    return $tag;
+}
+
+add_filter( 'wp_inline_script_attributes', 'inersialab_contact_no_optimize_inline_script' );
+function inersialab_contact_no_optimize_inline_script( $attributes ) {
+    if ( isset( $attributes['id'] ) && 0 === strpos( $attributes['id'], 'inersialab-contact-script' ) ) {
+        $attributes['data-no-optimize'] = '1';
+    }
+    return $attributes;
+}
+
 // Shortcode implementation
 add_shortcode( 'inersialab_contact', 'inersialab_contact_shortcode_handler' );
 function inersialab_contact_shortcode_handler( $atts ) {
@@ -133,10 +158,11 @@ function inersialab_contact_shortcode_handler( $atts ) {
                 <!-- Google Maps Embed inside left column -->
                 <div class="inersialab-map-wrapper">
                     <iframe 
+                        title="InersiaLab Location Map"
                         src="https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d3196.8388169288223!2d3.4590144!3d36.7504398!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x8473d4b5a5dc07ff%3A0xd608fa6d0553a078!2sInersiaLab!5e0!3m2!1sfr!2sdz!4v1783338502753!5m2!1sfr!2sdz" 
                         data-no-lazy="1"
                         allowfullscreen="" 
-                        loading="lazy" 
+                        loading="eager" 
                         referrerpolicy="strict-origin-when-cross-origin">
                     </iframe>
                 </div>
